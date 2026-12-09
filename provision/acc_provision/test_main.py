@@ -13,7 +13,9 @@ import tarfile
 import json
 import base64
 import copy
+from pathlib import Path
 
+import pytest
 import yaml
 
 from . import acc_provision
@@ -631,6 +633,74 @@ def test_with_apic_refreshtime():
         None,
         "base_case.apic.txt",
     )
+
+
+@pytest.mark.parametrize("fixture_name,flavor", [
+    ("base_case.inp.yaml", "kubernetes-1.37"),
+    ("chained_mode_without_l3out.inp.yaml", "openshift-sdn-ovn-baremetal"),
+], ids=["standard", "chained"])
+@pytest.mark.parametrize("timeout,adjustment,error_fields", [
+    (None, None, ()),
+    (0, 1799, ()),
+    ("0", 1799, ()),
+    (300, 299, ()),
+    (43200, 43199, ()),
+    ("3600", "2500", ()),
+    (299, 1, ("apic_refreshtime",)),
+    (43201, 1, ("apic_refreshtime",)),
+    (300, 0, ("apic_refreshticker_adjust",)),
+    (300, 300, ("apic_refreshtime", "apic_refreshticker_adjust")),
+    (300, 301, ("apic_refreshtime", "apic_refreshticker_adjust")),
+    (None, 1800, ("apic_refreshtime", "apic_refreshticker_adjust")),
+    (True, 1, ("apic_refreshtime",)),
+    (300, 2.5, ("apic_refreshticker_adjust",)),
+    ("-0", 1, ("apic_refreshtime",)),
+    (300, "+1", ("apic_refreshticker_adjust",)),
+])
+def test_apic_refresh_provisioning(
+        fixture_name, flavor, timeout, adjustment, error_fields, tmp_path,
+        monkeypatch, capsys):
+    fixture = Path(__file__).resolve().parents[1] / "testdata" / fixture_name
+    config = yaml.safe_load(fixture.read_text())
+    # The OpenShift flavor fills in its primary CNI path during provisioning.
+    config.get("chained_cni_config", {}).pop("primary_cni_path", None)
+    settings = {
+        "apic_refreshtime": timeout,
+        "apic_refreshticker_adjust": adjustment,
+    }
+    config["aci_config"].update({
+        key: value for key, value in settings.items() if value is not None
+    })
+    monkeypatch.chdir(tmp_path)
+    input_path = tmp_path / "input.yaml"
+    output_path = tmp_path / "deployment.yaml"
+    input_path.write_text(yaml.safe_dump(config))
+    args = get_args(config=str(input_path), flavor=flavor, output=str(output_path),
+                    aci_operator_cr=str(tmp_path / "operator.yaml"), debug=False)
+
+    if error_fields:
+        assert not acc_provision.provision(args, None, no_random=True)
+        error = capsys.readouterr().err
+        for field in error_fields:
+            assert field in error
+        assert not output_path.exists()
+        return
+
+    assert acc_provision.provision(args, None, no_random=True)
+    config_maps = {obj["metadata"]["name"]: obj["data"]
+                   for obj in yaml.safe_load_all(output_path.read_text())
+                   if obj and obj["kind"] == "ConfigMap"}
+    controller = json.loads(config_maps["aci-containers-config"]["controller-config"])
+    expected = {key: int(value) for key, value in settings.items()
+                if value is not None and int(value) != 0}
+    controller_keys = {key.replace("_", "-") for key in settings}
+    assert {key: controller[key] for key in controller_keys if key in controller} == {
+        key.replace("_", "-"): str(value) for key, value in expected.items()
+    }
+
+    saved = yaml.safe_load(config_maps["acc-provision-config"]["spec"])[
+        "acc_provision_input"]["aci_config"]
+    assert {key: saved[key] for key in settings if key in saved} == expected
 
 
 @in_testdir
