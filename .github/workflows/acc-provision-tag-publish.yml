@@ -13,9 +13,6 @@ on:
 permissions:
   contents: read
 
-env:
-  CICD_COMMIT: 93ea38f215c3952cb38b6251919d02fb872feb0c
-
 jobs:
   run-unit-tests:
     name: Lint and unit tests
@@ -82,6 +79,7 @@ jobs:
   build-and-publish:
     name: Prepare acc-provision package
     outputs:
+      cicd-sha: ${{ steps.cicd-release.outputs.sha }}
       package-index: ${{ steps.route.outputs.index }}
       package-version: ${{ steps.route.outputs.version }}
       package-only: ${{ steps.route.outputs.package_only }}
@@ -203,6 +201,27 @@ jobs:
             echo "source_sha=${tagged_commit}"
             echo "tag_object=${tag_object}"
           } >> "${GITHUB_OUTPUT}"
+
+
+      - name: Resolve approved CICD release revision
+        id: cicd-release
+        shell: bash
+        env:
+          CICD_RELEASE: ${{ steps.release.outputs.base }}
+        run: |
+          set -Eeuo pipefail
+          [[ "${CICD_RELEASE}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          # The release owner creates this protected, write-once lightweight tag
+          # from the approved CICD main revision before tagging any product.
+          ref="refs/tags/gha-main-${CICD_RELEASE}"
+          row="$(git ls-remote --exit-code --refs https://github.com/noironetworks/cicd.git "${ref}")"
+          IFS=$'	' read -r sha resolved_ref <<< "${row}"
+          if [[ "${row}" == *$'\n'* || "${resolved_ref}" != "${ref}" || ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid CICD release ref ${ref}"
+            exit 1
+          fi
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+          echo "CICD_COMMIT=${sha}" >> "${GITHUB_ENV}"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -437,6 +456,7 @@ jobs:
       contents: read
       actions: read
     env:
+      CICD_COMMIT: ${{ needs.build-and-publish.outputs.cicd-sha }}
       PACKAGE_ONLY: ${{ needs.build-and-publish.outputs.package-only }}
     steps:
       - name: Record upload receipt identity
@@ -552,6 +572,7 @@ jobs:
       group: acc-provision-status-${{ needs.build-and-publish.outputs.release-base }}
       queue: max
     env:
+      CICD_COMMIT: ${{ needs.build-and-publish.outputs.cicd-sha }}
       TRAVIS_COMMIT: ${{ needs.build-and-publish.outputs.source-sha }}
       TAG_OBJECT: ${{ needs.build-and-publish.outputs.tag-object }}
       TRIGGER_TAG: ${{ needs.build-and-publish.outputs.trigger-tag }}
