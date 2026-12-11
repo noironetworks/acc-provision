@@ -172,8 +172,8 @@ ACI CNI in nested mode is only supported with VMM-integrated VMware (with dVS).
 aci_config:
   system_id: mykube             # Every opflex cluster must have a distinct ID
   # apic_tls_cert: <cert-file-path> # Path for APIC CA certificate, if verification is enabled on APIC. Default value is None, and verification will be skipped for APIC API calls.
-  # apic-refreshtime: 1200       # Subscrption refresh-interval in seconds; Max=43200
-  # apic_refreshticker_adjust: 150 # How early (seconds) the subscriptions to be refreshed than actual subscription refresh-timeout. Min=1, Max=65535
+  # apic_refreshtime: 1200       # Subscription refresh-interval in seconds. Nonzero range 300–43200. Defaults to 1800 if omitted or set to 0.
+  # apic_refreshticker_adjust: 150 # How early (seconds) the subscriptions are refreshed before the actual subscription refresh-timeout. Min=1. Must be less than the subscription timeout. Default=210.
   # apic_subscription_delay: 100 # Delay after each subscription query in milliseconds; Min=1, Max=65535
   # opflex_device_delete_timeout: 1800   # Timeout in seconds to delete old opflex devices; Min=1, Max=65535
   # tenant:

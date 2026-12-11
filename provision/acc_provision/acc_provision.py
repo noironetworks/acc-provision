@@ -1510,53 +1510,21 @@ def is_valid_ipsla_interval(xval):
     raise (Exception("Must be integer between %d and %d" % (xmin, xmax)))
 
 
-def is_valid_refreshtime(xval):
-    if xval is None:
-        # Not a required field.
-        return True
-    xmin = 0
-    # 12Hrs is the max suggested subscription refresh time for APIC
-    xmax = (12 * 60 * 60)
-    try:
-        x = int(xval)
-        if xmin <= x <= xmax:
-            return True
-    except ValueError:
-        pass
-    raise (Exception("Must be integer between %d and %d" % (xmin, xmax)))
-
-
-def is_valid_apic_refreshticker_adjust(xval):
-    if xval is None:
-        # use default configured on this host(150 seconds)
-        return True
-
-    xmin = 1
-    xmax = 65535
-    try:
-        x = int(xval)
-        if xmin <= x <= xmax:
-            return True
-    except ValueError:
-        pass
-    raise (Exception("Must be integer between %d and %d" % (xmin, xmax)))
+def parse_config_int(value):
+    """Return the integer value, or None for an unsupported type or format."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value)
+    return None
 
 
 def is_valid_positive_int(xval):
     if xval is None:
         # Not a required field.
         return True
-    # Reject booleans explicitly.
-    if isinstance(xval, bool):
-        raise (Exception("Must be a positive integer"))
-    # Accept actual ints, or strings that are purely base-10 digits.
-    if isinstance(xval, int):
-        ival = xval
-    elif isinstance(xval, str) and re.fullmatch(r"[0-9]+", xval.strip()):
-        ival = int(xval)
-    else:
-        raise (Exception("Must be a positive integer"))
-    if ival > 0:
+    ival = parse_config_int(xval)
+    if ival is not None and ival > 0:
         return True
     raise (Exception("Must be a positive integer"))
 
@@ -1677,6 +1645,30 @@ def config_validate(flavor_opts, config):
     def get(t):
         return functools.reduce(lambda x, y: x and x.get(y), t, config)
 
+    def validate_apic_refresh_settings(aci_config):
+        values = {}
+        for key in ("apic_refreshtime", "apic_refreshticker_adjust"):
+            value = aci_config.get(key)
+            if value is None:
+                continue
+            parsed_value = parse_config_int(value)
+            if parsed_value is None:
+                raise ValueError("%s must be an integer number of seconds" % key)
+            values[key] = parsed_value
+
+        # The templates omit a zero timeout, so the controller uses its default.
+        refresh = values.get("apic_refreshtime", 0) or 1800
+        if not 300 <= refresh <= 43200:
+            raise ValueError("apic_refreshtime (%d seconds) must be between 300 and 43200 seconds, inclusive"
+                             % refresh)
+        adjust = values.get("apic_refreshticker_adjust", 210)
+        if not 1 <= adjust < refresh:
+            raise ValueError("apic_refreshticker_adjust (%d seconds) must be positive and less than "
+                             "the effective apic_refreshtime (%d seconds)" % (adjust, refresh))
+
+        aci_config.update(values)
+        return True
+
     if is_calico_flavor(config["flavor"]):
         checks = {
             # ACI config
@@ -1692,10 +1684,6 @@ def config_validate(flavor_opts, config):
             # ACI config
             "aci_config/system_id": (get(("aci_config", "system_id")),
                                      lambda x: True if is_vmm_lite(config) else (required(x) and isname(x, 32) and validate_system_id_if_openshift(x, config))),
-            "aci_config/apic_refreshtime": (get(("aci_config", "apic_refreshtime")),
-                                            is_valid_refreshtime),
-            "aci_config/apic_refreshticker_adjust": (get(("aci_config", "apic_refreshticker_adjust")),
-                                                     is_valid_apic_refreshticker_adjust),
             "aci_config/apic_subscription_delay": (get(("aci_config", "apic_subscription_delay")),
                                                    is_valid_apic_sub_delay),
             "aci_config/apic_host": (get(("aci_config", "apic_hosts")), required),
@@ -1729,10 +1717,6 @@ def config_validate(flavor_opts, config):
             "aci_config/system_id": (get(("aci_config", "system_id")),
                                      lambda x: required(x) and isname(x, 32) and
                                      validate_system_id_if_openshift(x, config)),
-            "aci_config/apic_refreshtime": (get(("aci_config", "apic_refreshtime")),
-                                            is_valid_refreshtime),
-            "aci_config/apic_refreshticker_adjust": (get(("aci_config", "apic_refreshticker_adjust")),
-                                                     is_valid_apic_refreshticker_adjust),
             "aci_config/apic_subscription_delay": (get(("aci_config", "apic_subscription_delay")),
                                                    is_valid_apic_sub_delay),
             "aci_config/opflex_device_delete_timeout": (get(("aci_config", "opflex_device_delete_timeout")),
@@ -1921,6 +1905,11 @@ def config_validate(flavor_opts, config):
     })
 
     checks = deep_merge(checks, extra_checks)
+    # Validate the settings that will be rendered when provisioning ACI Containers.
+    if (get(("provision", "prov_apic")) is not False and
+            not is_calico_flavor(config["flavor"]) and
+            (is_cno_enabled(config) or not isOverlay(config["flavor"]))):
+        checks["aci_config APIC refresh settings"] = (config["aci_config"], validate_apic_refresh_settings)
     ret = True
     for k in sorted(checks.keys()):
         value, validator = checks[k]
