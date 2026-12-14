@@ -3521,17 +3521,19 @@ def has_multi_subnet(config):
     return True
 
 
+DUALSTACK_MIN_VERSION = {
+    "kubernetes": (1, 21),
+    "openshift": (4, 12),
+}
+DUALSTACK_FLAVOR_RE = re.compile(r"(kubernetes|openshift)-(\d+)\.(\d+)(?:-[a-z0-9-]+)?")
+
+
 def is_support_dualstack(flavor):
-    version = flavor.split("-")[1]
-    support_k8s_version = "1.21"
-    support_openshift_version = "4.8"
-    if version >= support_k8s_version:
-        return True
-
-    if version >= support_openshift_version:
-        return True
-
-    return False
+    match = DUALSTACK_FLAVOR_RE.fullmatch(flavor)
+    if not match:
+        return False
+    family, major, minor = match.group(1), int(match.group(2)), int(match.group(3))
+    return (major, minor) >= DUALSTACK_MIN_VERSION[family]
 
 
 def process_subnet_value(subnet_value, subnet_info):
@@ -3767,7 +3769,7 @@ def provision(args, apic_file, no_random):
 
     # Verify for Dualstack
     if is_dualstack_config(config) and not is_support_dualstack(flavor):
-        err(" Dualstack feature is not supported. Please upgrade to Kubernetes version 1.21 or later or OpenShift version 4.8 or later.")
+        err(" Dualstack feature is not supported. Please upgrade to Kubernetes version 1.21 or later or OpenShift version 4.12 or later.")
         return False
 
     if is_dualstack_config(config):
